@@ -5,6 +5,7 @@ import { draftAssignment, reviseAssignment, draftFromPrompt } from "./generator.
 import { saveAssignment, deleteAssignment, newId } from "./store.js";
 import { loadSefaria, bareHebrew, isLineRef } from "./sefaria.js";
 
+const BLANK_STEP = () => ({ text: "", options: ["", ""], answer: -1, hint: "", why: "" });
 const BLANK_Q = {
   select: () => ({ type: "select", prompt: "", options: ["", ""], answer: "" }),
   order: () => ({ type: "order", prompt: "", joiner: "because", answer: ["", "", ""], options: [] }),
@@ -12,8 +13,10 @@ const BLANK_Q = {
   dialogue: () => ({ type: "dialogue", lines: [["Teacher", ""], ["Student", ""]] }),
   reading: () => ({ type: "reading", text: "" }),
   written: () => ({ type: "written", prompt: "", sample: "" }),
+  cases: () => ({ type: "cases", prompt: "", steps: [BLANK_STEP()] }),
+  chat: () => ({ type: "chat", prompt: "", name: "Dovi", opener: "", goal: "", facts: "", maxTurns: 3 }),
 };
-const TYPE_NAMES = { select: "Word bank", order: "Put in order", mcq: "Multiple choice", written: "Typed answer", reading: "Reading", dialogue: "Everyday example" };
+const TYPE_NAMES = { select: "Word bank", order: "Put in order", mcq: "Multiple choice", written: "Typed answer", reading: "Reading", dialogue: "Everyday example", cases: "Step by step", chat: "Classmate chat" };
 
 function shuffle(arr) {
   const a = [...arr];
@@ -189,6 +192,50 @@ Or paste an assignment you already have, from a Claude chat or a document, and i
         <label class="field"><span>Text students read here (not a question). Leave a blank line between paragraphs.</span>
           <textarea ${P} data-k="text" rows="${Math.min(14, Math.max(4, Math.ceil((q.text || "").length / 90)))}">${esc(q.text)}</textarea></label></div>`;
     }
+    if (q.type === "cases") {
+      return `<div class="qedit">${ctrl}
+        <label class="field"><span><b>${n}.</b> Instruction above the steps <span class="muted small">(optional)</span></span>
+          <input ${P} data-k="prompt" value="${esc(q.prompt)}" placeholder="Go one step at a time."></label>
+        <p class="muted small" style="margin:6px 0 0">Students see one step at a time. A wrong tap shows the hint and lets them try again. The right tap shows the explanation. Each step with a correct choice counts as one question, and it's marked right only if they got it on the first tap.</p>
+        ${q.steps.map((st, si) => `
+          <div class="stepedit">
+            <div class="row"><b>Step ${si + 1}</b>
+              <span><button class="btn ghost tiny" data-act="stepup" ${P} data-s="${si}" title="Move up">↑</button>
+              <button class="btn ghost tiny" data-act="stepdown" ${P} data-s="${si}" title="Move down">↓</button>
+              <button class="btn ghost tiny" data-act="stepdel" ${P} data-s="${si}">Remove step</button></span></div>
+            <label class="field"><span>The case and the question (keep it to 1 to 3 short sentences)</span>
+              <textarea ${P} data-s="${si}" data-k="stext" rows="2">${esc(st.text)}</textarea></label>
+            <label class="field"><span>Choices, one per line (2 or 3 is best)</span>
+              <textarea ${P} data-s="${si}" data-k="sopts" rows="${Math.max(2, st.options.length)}">${esc(st.options.join("\n"))}</textarea></label>
+            <label class="field"><span>Correct choice</span>
+              <select ${P} data-s="${si}" data-k="sanswer">
+                <option value="-1" ${st.answer < 0 ? "selected" : ""}>No right answer (a "what do you think?" step)</option>
+                ${st.options.map((o, i) => (o.trim() ? `<option value="${i}" ${st.answer === i ? "selected" : ""}>${esc(o)}</option>` : "")).join("")}
+              </select></label>
+            <label class="field"><span>Hint after a wrong tap <span class="muted small">(don't give the answer away)</span></span>
+              <input ${P} data-s="${si}" data-k="shint" value="${esc(st.hint)}"></label>
+            <label class="field"><span>Shown after the answer: what the Gemara says and why</span>
+              <textarea ${P} data-s="${si}" data-k="swhy" rows="2">${esc(st.why)}</textarea></label>
+          </div>`).join("")}
+        <div class="row" style="margin-top:8px"><button class="btn ghost tiny" data-act="stepadd" ${P}>Add a step</button></div></div>`;
+    }
+    if (q.type === "chat") {
+      return `<div class="qedit">${ctrl}
+        <p class="muted small" style="margin:8px 0 0"><b>${n}.</b> A classmate, played by Claude, says something wrong. The student has to set him straight in a few short messages. Claude gives hints if he's stuck and only uses the facts you write below. It isn't graded automatically: you read the chat on the Submissions tab.</p>
+        <div class="grid2">
+          <label class="field"><span>Classmate's name</span><input ${P} data-k="name" value="${esc(q.name)}"></label>
+          <label class="field"><span>Messages the student gets</span>
+            <input ${P} data-k="maxTurns" type="number" min="1" max="5" value="${q.maxTurns}"></label>
+        </div>
+        <label class="field"><span>Instruction to the student <span class="muted small">(optional)</span></span>
+          <input ${P} data-k="prompt" value="${esc(q.prompt)}" placeholder="${esc(q.name || "Dovi")} is in your class. He got something wrong. Help him fix it."></label>
+        <label class="field"><span>What the classmate says first, with the mistake in it</span>
+          <textarea ${P} data-k="opener" rows="2">${esc(q.opener)}</textarea></label>
+        <label class="field"><span>What the student needs to say <span class="muted small">(only you and Claude see this)</span></span>
+          <textarea ${P} data-k="goal" rows="2">${esc(q.goal)}</textarea></label>
+        <label class="field"><span>The facts the classmate may use, in plain words <span class="muted small">(Claude is told to use nothing else, so put in everything a hint would need)</span></span>
+          <textarea ${P} data-k="facts" rows="4">${esc(q.facts)}</textarea></label></div>`;
+    }
     let body = `<label class="field"><span><b>${n}.</b> Question</span><textarea ${P} data-k="prompt" rows="2">${esc(q.prompt)}</textarea></label>`;
     if (q.type === "select") {
       body += `
@@ -361,7 +408,21 @@ Or paste an assignment you already have, from a Claude chat or a document, and i
     if (t.dataset.k && t.dataset.q !== undefined) {
       const q = a.parts[+t.dataset.p].questions[+t.dataset.q];
       const k = t.dataset.k;
-      if (k === "prompt" || k === "joiner" || k === "text" || k === "sample") q[k] = t.value;
+      if (t.dataset.s !== undefined) {
+        const st = q.steps[+t.dataset.s];
+        if (k === "stext") st.text = t.value;
+        else if (k === "shint") st.hint = t.value;
+        else if (k === "swhy") st.why = t.value;
+        else if (k === "sanswer") st.answer = +t.value;
+        else if (k === "sopts") {
+          const right = st.answer >= 0 ? st.options[st.answer] : null;
+          st.options = lines(t.value);
+          st.answer = right === null ? -1 : st.options.indexOf(right); // follows the choice if lines move
+        }
+        return;
+      }
+      if (k === "maxTurns") { q.maxTurns = Math.min(5, Math.max(1, Math.round(+t.value || 3))); return; }
+      if (["prompt", "joiner", "text", "sample", "name", "opener", "goal", "facts"].includes(k)) q[k] = t.value;
       else if (k === "answer") q.answer = t.value;
       else if (k === "opt") q.options[+t.dataset.i] = t.value;
       else if (k === "right") q.answer = +t.value;
@@ -382,6 +443,12 @@ Or paste an assignment you already have, from a Claude chat or a document, and i
       const sel = root.querySelector(`select[data-p="${t.dataset.p}"][data-q="${t.dataset.q}"][data-k="answer"]`);
       if (sel) sel.innerHTML = `<option value="">Choose…</option>` +
         q.options.map((o) => `<option ${o === q.answer ? "selected" : ""}>${esc(o)}</option>`).join("");
+    }
+    if (t.dataset.k === "sopts") {
+      const st = a.parts[+t.dataset.p].questions[+t.dataset.q].steps[+t.dataset.s];
+      const sel = root.querySelector(`select[data-p="${t.dataset.p}"][data-q="${t.dataset.q}"][data-s="${t.dataset.s}"][data-k="sanswer"]`);
+      if (sel) sel.innerHTML = `<option value="-1" ${st.answer < 0 ? "selected" : ""}>No right answer (a "what do you think?" step)</option>` +
+        st.options.map((o, i) => `<option value="${i}" ${st.answer === i ? "selected" : ""}>${esc(o)}</option>`).join("");
     }
     updateChecks();
   }
@@ -466,6 +533,14 @@ Or paste an assignment you already have, from a Claude chat or a document, and i
     if (act === "qdel") { qs(P).splice(Q, 1); dirty = true; return render(); }
     if (act === "qup" && Q > 0) { const l = qs(P); [l[Q - 1], l[Q]] = [l[Q], l[Q - 1]]; dirty = true; return render(); }
     if (act === "qdown" && Q < qs(P).length - 1) { const l = qs(P); [l[Q + 1], l[Q]] = [l[Q], l[Q + 1]]; dirty = true; return render(); }
+    if (act.startsWith("step")) {
+      const st = qs(P)[Q].steps, S = +b.dataset.s;
+      if (act === "stepadd") st.push(BLANK_STEP());
+      else if (act === "stepdel") st.splice(S, 1);
+      else if (act === "stepup" && S > 0) [st[S - 1], st[S]] = [st[S], st[S - 1]];
+      else if (act === "stepdown" && S < st.length - 1) [st[S + 1], st[S]] = [st[S], st[S + 1]];
+      dirty = true; return render();
+    }
     if (act === "partadd") { a.parts.push({ title: `Part ${"ABCDEFG"[a.parts.length] || a.parts.length + 1}`, questions: [] }); dirty = true; return render(); }
     if (act === "partdel") { if (confirm("Remove this whole part?")) { a.parts.splice(P, 1); dirty = true; } return render(); }
     if (act === "padd") { (a.pesukim ||= []).push({ he: "", ref: "" }); dirty = true; return render(); }

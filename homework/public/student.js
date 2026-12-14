@@ -4,7 +4,8 @@ import {
   SUBMISSIONS, submissionId, audioPath, transcribe, esc, heb,
 } from "./firebase.js";
 import { loadAssignment } from "./store.js";
-import { bareTitle } from "./assignments.js";
+import { bareTitle, hasAnswer, casesResult } from "./assignments.js";
+import { classmateReply, MAX_REPLY_CHARS } from "./tutor.js";
 import { boldHtml } from "./sefaria.js";
 
 const params = new URLSearchParams(location.search);
@@ -17,6 +18,7 @@ let answers = {};
 let existing = null;          // submission already saved in Firestore
 let recording = null;         // { blob, ext, type, seconds, url } for a new, unsaved recording
 let recorder = null, chunks = [], timerId = null, startedAt = 0;
+const ui = {};                // per-question screen state that isn't saved (tries on this step, chat errors)
 
 // ---------- drafts (per student, per assignment, this browser only) ----------
 const draftKey = () => `hw-draft:${A.id}:${user?.email}`;
@@ -170,6 +172,8 @@ function questionHtml(q, n) {
       <label class="prompt" for="${q.id}"><span class="num">${n}.</span>${heb(q.prompt)}</label>
       <textarea id="${q.id}" class="written" rows="3" placeholder="Type your answer here">${esc(typeof a === "string" ? a : "")}</textarea>`;
   }
+  if (q.type === "cases") return casesHtml(q, n);
+  if (q.type === "chat") return chatHtml(q, n);
   if (q.type === "mcq") {
     return `
       <p class="prompt"><span class="num">${n}.</span>${heb(q.prompt)}</p>
@@ -182,10 +186,163 @@ function questionHtml(q, n) {
   return "";
 }
 
+// ---------- step by step ----------
+// One short case at a time. A wrong tap gives a hint and another try; the right one explains why.
+function casesState(q) {
+  const a = answers[q.id];
+  const n = (q.steps || []).length;
+  if (a && Array.isArray(a.first) && a.first.length === n) return a;
+  return (answers[q.id] = { step: 0, first: Array(n).fill(null), wrong: Array(n).fill(0), done: false });
+}
+
+function casesHtml(q, n) {
+  const st = casesState(q);
+  const steps = q.steps || [];
+  const head = `<p class="prompt"><span class="num">${n}.</span>${heb(q.prompt || "Go one step at a time.")}</p>`;
+  const dots = `<div class="dots">${steps.map((_, i) => `<i class="${st.done || i < st.step ? "on" : i === st.step ? "now" : ""}"></i>`).join("")}</div>`;
+  if (st.done) {
+    const r = casesResult(q, st);
+    return `${head}${dots}
+      <div class="notice good">Done.${r.n ? ` You got ${r.got} of ${r.n} on the first try.` : ""}</div>
+      <div class="recap">${steps.map((s, i) => `
+        <div class="recapstep">
+          <p class="case">${heb(s.text)}</p>
+          <p class="because2"><b>${heb(s.options[hasAnswer(s) ? s.answer : st.first[i]] ?? "")}</b>${s.why ? `. ${heb(s.why)}` : ""}</p>
+        </div>`).join("")}</div>
+      <button class="btn ghost tiny" data-c="redo">Do it again</button>`;
+  }
+  const s = steps[st.step];
+  const u = (ui[q.id] ||= { tried: [], solved: false, picked: null });
+  const open = !hasAnswer(s); // "what do you think?" step: any choice moves on
+  return `${head}${dots}
+    <div class="casebox">
+      <div class="muted small">Step ${st.step + 1} of ${steps.length}</div>
+      <p class="case">${heb(s.text)}</p>
+      <div class="choices">
+        ${s.options.map((o, i) => {
+          const wrong = u.tried.includes(i);
+          const right = u.solved && i === (open ? u.picked : s.answer);
+          return `<button class="choice ${wrong ? "wrong" : ""} ${right ? "right" : ""}" data-c="pick" data-i="${i}" ${wrong || u.solved ? "disabled" : ""}>${heb(o)}</button>`;
+        }).join("")}
+      </div>
+      ${!u.solved && u.tried.length ? `<div class="notice warn" role="status"><b>Not yet.</b> ${heb(s.hint || "Read it again slowly and try another answer.")}</div>` : ""}
+      ${u.solved ? `<div class="notice ${open ? "info" : "good"}" role="status">${open ? "" : "<b>Right.</b> "}${heb(s.why || "")}</div>
+        <button class="btn" data-c="next">${st.step === steps.length - 1 ? "Finish" : "Next"}</button>` : ""}
+    </div>`;
+}
+
+function wireCases(q, box, n) {
+  const redraw = () => { box.innerHTML = casesHtml(q, n); wireCases(q, box, n); saveDraft(); };
+  box.querySelectorAll("[data-c]").forEach((b) => (b.onclick = () => {
+    const st = casesState(q);
+    const s = q.steps[st.step];
+    const u = (ui[q.id] ||= { tried: [], solved: false, picked: null });
+    if (b.dataset.c === "pick") {
+      const i = +b.dataset.i;
+      if (st.first[st.step] === null) st.first[st.step] = i;
+      if (!hasAnswer(s) || i === s.answer) { u.solved = true; u.picked = i; }
+      else { u.tried.push(i); st.wrong[st.step]++; }
+    } else if (b.dataset.c === "next") {
+      delete ui[q.id];
+      if (st.step >= q.steps.length - 1) st.done = true; else st.step++;
+    } else if (b.dataset.c === "redo") {
+      // Practice only: the first-try record stays, so the score doesn't change.
+      delete ui[q.id];
+      st.done = false; st.step = 0;
+      ui[q.id] = { tried: [], solved: false, picked: null };
+    }
+    redraw();
+  }));
+}
+
+// ---------- classmate chat ----------
+// A classmate (played by Claude) says something wrong. The student fixes it in a few short messages.
+function chatState(q) {
+  const a = answers[q.id];
+  if (a && Array.isArray(a.turns)) return a;
+  return (answers[q.id] = { turns: [], done: false, gotIt: false });
+}
+
+function chatHtml(q, n) {
+  const st = chatState(q);
+  const u = (ui[q.id] ||= { busy: false, error: "", draft: "" });
+  const name = q.name || "Dovi";
+  const used = st.turns.filter((t) => t.who === "me").length;
+  const left = Math.max(0, (q.maxTurns || 3) - used);
+  const bubble = (who, text) => `<div class="bubble ${who}"><span class="by">${who === "me" ? "You" : esc(name)}</span>${heb(text)}</div>`;
+  return `
+    <p class="prompt"><span class="num">${n}.</span>${heb(q.prompt || `${name} is in your class. He got something wrong. Help him fix it.`)}</p>
+    <div class="chat">
+      ${bubble("ai", q.opener)}
+      ${st.turns.map((t) => bubble(t.who, t.text)).join("")}
+      ${u.busy ? `<div class="bubble ai typing"><span class="by">${esc(name)}</span>…</div>` : ""}
+    </div>
+    ${st.done
+      ? `<div class="notice good">${st.gotIt ? "Nice. You explained it." : "This chat is finished. Read the last message again so you know it."}</div>`
+      : `
+      ${u.error ? `<div class="notice bad">${esc(u.error)}</div>` : ""}
+      <label class="small muted" for="chat-${q.id}">Tell ${esc(name)} what he got wrong. One or two sentences is enough.</label>
+      <textarea id="chat-${q.id}" class="written" rows="2" maxlength="${MAX_REPLY_CHARS}" placeholder="Type here" ${u.busy ? "disabled" : ""}>${esc(u.draft)}</textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="btn" data-ch="send" ${u.busy ? "disabled" : ""}>Send</button>
+        <button class="btn ghost" data-ch="stuck" ${u.busy ? "disabled" : ""}>I'm stuck</button>
+        <span class="muted small">${left} ${left === 1 ? "message" : "messages"} left</span>
+        ${u.failed >= 2 ? `<button class="btn ghost tiny" data-ch="skip">Finish without ${esc(name)}</button>` : ""}
+      </div>`}`;
+}
+
+function wireChat(q, box, n) {
+  const redraw = () => { box.innerHTML = chatHtml(q, n); wireChat(q, box, n); saveDraft(); };
+  const st = chatState(q);
+  const u = (ui[q.id] ||= { busy: false, error: "", draft: "" });
+  const ta = box.querySelector("textarea");
+  if (ta) ta.oninput = () => { u.draft = ta.value; };
+
+  async function send(text) {
+    text = String(text || "").trim().slice(0, MAX_REPLY_CHARS);
+    if (!text) { u.error = "Type something first."; return redraw(); }
+    // A message that never got an answer is replaced, so the chat never has two in a row.
+    if (st.turns.at(-1)?.who === "me") st.turns.pop();
+    st.turns.push({ who: "me", text });
+    u.busy = true; u.error = ""; u.draft = "";
+    redraw();
+    try {
+      const r = await classmateReply(q, st.turns);
+      st.turns.push({ who: "ai", text: r.say });
+      if (r.gotIt) st.gotIt = true;
+      if (r.done) st.done = true;
+      u.failed = 0;
+    } catch (e) {
+      console.error(e);
+      u.failed = (u.failed || 0) + 1;
+      u.draft = text;
+      u.error = "That didn't send. Check your internet and press Send again.";
+    }
+    u.busy = false;
+    redraw();
+  }
+
+  box.querySelectorAll("[data-ch]").forEach((b) => (b.onclick = () => {
+    const act = b.dataset.ch;
+    if (act === "send") return send(ta.value);
+    if (act === "stuck") return send("I'm not sure. Can you give me a hint?");
+    if (act === "skip") {
+      // The server couldn't be reached twice. Keep what he wrote and let him hand it in.
+      if (st.turns.at(-1)?.who !== "me" && u.draft.trim()) st.turns.push({ who: "me", text: u.draft.trim().slice(0, MAX_REPLY_CHARS) });
+      st.done = true; st.noReply = true; u.error = "";
+      redraw();
+    }
+  }));
+}
+
 function wireQuestions() {
+  let n = 0;
   for (const part of A.parts) for (const q of part.questions) {
     if (!q.id) continue;
+    n++;
     const box = app.querySelector(`[data-q="${q.id}"]`);
+    if (q.type === "cases") { wireCases(q, box, n); continue; }
+    if (q.type === "chat") { wireChat(q, box, n); continue; }
     if (q.type === "written") {
       box.querySelector("textarea").oninput = (e) => { answers[q.id] = e.target.value; saveDraft(); };
     } else if (q.type === "select") {
@@ -305,8 +462,8 @@ function missingQuestions() {
     if (!q.id) continue;
     n++;
     const a = answers[q.id];
-    const done = q.type === "order"
-      ? Array.isArray(a) && q.answer.every((_, i) => a[i])
+    const done = q.type === "cases" || q.type === "chat" ? !!a?.done
+      : q.type === "order" ? Array.isArray(a) && q.answer.every((_, i) => a[i])
       : a !== undefined && a !== null && String(a).trim() !== "";
     if (!done) missing.push(n);
   }
@@ -323,7 +480,7 @@ async function submit() {
   }
   const missing = missingQuestions();
   if (missing.length) {
-    setStatus(`<div class="notice warn">Answer question${missing.length > 1 ? "s" : ""} ${missing.join(", ")} before you submit.</div>`);
+    setStatus(`<div class="notice warn">Finish question${missing.length > 1 ? "s" : ""} ${missing.join(", ")} before you submit.</div>`);
     return;
   }
   if (A.voice && !recording && !existing?.audioPath) {

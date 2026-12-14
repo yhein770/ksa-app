@@ -23,6 +23,16 @@ QUESTION RULES
 - "written" questions are typed answers of a sentence or two. Use one ONLY when the teacher asks for a typed or written answer. They are not checked automatically. "sample" is the teacher's answer key for it, or an empty string if none was given.
 - "order" questions: 3 to 5 steps of the sugya's reasoning, given in the CORRECT order in "steps". There must be only one sensible order. "joiner" is the word that links the steps, e.g. "because" or "then".
 - "mcq" questions: exactly 4 choices. Exactly one is defensible from the text. The wrong ones should be plausible to a student who didn't follow the text, but clearly wrong if they did. Keep all 4 about the same length, and the correct one must NOT be the longest. "answerIndex" is the 0-based index of the correct choice.
+- "cases" items (step by step) are interactive. The student sees ONE step at a time: a tiny concrete case and a question, with 2 or 3 choices to tap. A wrong tap shows "hint" and he tries again; the right tap shows "why". Use one ONLY when the teacher asks for something interactive, step by step, or cases. Rules for the steps:
+  - 3 to 6 steps. Each "text" is 1 to 3 short sentences about one concrete situation, ending in a question. Change one fact at a time from step to step (who the person is, how much money there is, who failed to act) so the student has to apply the rule, not just remember a sentence.
+  - 2 or 3 "options", a few words each. "answerIndex" is the 0-based index of the right one.
+  - "hint" points the student back at the fact that matters, WITHOUT giving the answer. "why" says in 1 or 2 short sentences what the Gemara says and the reason.
+  - The first step may be a "what do you think?" step with no right answer: set its "answerIndex" to -1, leave "hint" empty, and use "why" to say what the Gemara is about to teach.
+- "chat" items (classmate chat) are interactive. A classmate played by an AI says something wrong about the sugya, and the student types a sentence or two to fix it. Use one ONLY when the teacher asks for a chat, a classmate, or arguing it out. At most one per assignment, placed after the student has already learned the point.
+  - "name" is a boy's first name. "opener" is what he says first: 1 or 2 short, casual sentences with exactly ONE clear mistake about the sugya.
+  - "goal" is the one idea the student has to say to fix it, in plain words.
+  - "facts" is everything the classmate is allowed to use for hints: 3 to 6 short plain sentences, taken only from the text the teacher gave. The AI classmate is told to use nothing else.
+  - "maxTurns" is how many messages the student gets, normally 3.
 - "dialogue" items are not questions. Use one only if an everyday example (like a short conversation) makes the concept click. "lines" is a list of [speaker, line] pairs.
 - Follow the teacher's focus notes closely. That is the point of the assignment.
 
@@ -45,7 +55,9 @@ Return ONLY a JSON object, no other text, in exactly this shape:
         { "type": "dialogue", "lines": [["Teacher", "..."], ["Student", "..."]] },
         { "type": "mcq", "prompt": "...", "options": ["...", "...", "...", "..."], "answerIndex": 2 },
         { "type": "reading", "text": "First paragraph.\n\nSecond paragraph." },
-        { "type": "written", "prompt": "...", "sample": "..." }
+        { "type": "written", "prompt": "...", "sample": "..." },
+        { "type": "cases", "prompt": "Go one step at a time.", "steps": [{ "text": "...", "options": ["...", "..."], "answerIndex": 0, "hint": "...", "why": "..." }] },
+        { "type": "chat", "prompt": "...", "name": "Dovi", "opener": "...", "goal": "...", "facts": "...", "maxTurns": 3 }
       ]
     }
   ],
@@ -113,6 +125,8 @@ export async function reviseAssignment(current, gemaraText, request) {
         if (q.type === "select") return { type: "select", prompt: q.prompt, options: q.options, answer: q.answer };
         if (q.type === "reading") return { type: "reading", text: q.text };
         if (q.type === "written") return { type: "written", prompt: q.prompt, sample: q.sample || "" };
+        if (q.type === "cases") return { type: "cases", prompt: q.prompt, steps: q.steps.map((st) => ({ text: st.text, options: st.options, answerIndex: st.answer, hint: st.hint, why: st.why })) };
+        if (q.type === "chat") return { type: "chat", prompt: q.prompt, name: q.name, opener: q.opener, goal: q.goal, facts: q.facts, maxTurns: q.maxTurns };
         return { type: "dialogue", lines: q.lines };
       }),
     })),
@@ -143,6 +157,8 @@ export async function draftFromPrompt(input) {
   - YES / NO, or a choice between two things -> a "select" question with exactly those choices.
   - A blank to fill in with one short right answer -> a "select" question whose choices are the answers the teacher's own text makes obvious (names, numbers, the two sides). Only if the teacher gave no usable choices, make it a "written" question.
   - Multiple choice where the teacher wrote the choices -> "mcq" with exactly those choices (pad nothing, rewrite nothing).
+  - A "step by step" or "cases" section the teacher wrote out (case, choices, right answer, hint, explanation) -> one "cases" item with one step per case, wording unchanged.
+  - A "classmate chat" the teacher wrote out (what the classmate says, what the student needs to say, the facts) -> one "chat" item, wording unchanged. Never add facts of your own to "facts".
 - If the teacher gave an answer key, use it for the correct answers and never show it to students: it must not appear in "intro", readings or prompts.
 - "intro" is only for instructions the teacher wants at the very top. If the teacher gave none, write one plain sentence saying what to do (for example: Read each part, then answer the questions under it.).
 - Voice memo: "voiceFirst" is true only if the teacher says the recording comes first or before the questions. If the teacher puts the recording at the end, or says nothing about where it goes, set "voiceFirst": false.
