@@ -61,6 +61,8 @@ There are also two interactive items, added from the same **Add:** row:
 
 To have Claude draft them, ask for them in **Write my own prompt** ("make it step by step", "add a classmate chat"), or tick them in the form.
 
+**Saved progress.** Students don't have to finish in one sitting. Their work saves by itself a few seconds after each answer, and a bar at the top shows how many questions are done. They can come back later on any device and carry on. On the Submissions tab, students who started but haven't handed it in are listed under **Started, not handed in**, with how far they got. A voice memo isn't saved until they submit.
+
 Every assignment, including the built-in Kiddushin one, has an **Edit** button. In the editor, the voice memo section has a checkbox for whether students do it first (read and explain the Gemara, then the questions) or last.
 
 Assignments live in the database, so you never touch code to add one. Multiple-choice answers are shuffled automatically so the correct letter is random. You can edit a published assignment any time. **Unpublish** hides it again.

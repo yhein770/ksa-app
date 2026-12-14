@@ -15,16 +15,57 @@ let A = null;
 let user = null;
 let showEnglish = true;
 let answers = {};
-let existing = null;          // submission already saved in Firestore
+let existing = null;          // submission already handed in (null while it's only in progress)
+let cloud = { timer: null, state: "", busy: false, again: false };   // saving progress to the server
 let recording = null;         // { blob, ext, type, seconds, url } for a new, unsaved recording
 let recorder = null, chunks = [], timerId = null, startedAt = 0;
 const ui = {};                // per-question screen state that isn't saved (tries on this step, chat errors)
 
 // ---------- drafts (per student, per assignment, this browser only) ----------
+// Work in progress is kept in two places: this browser (instantly), and the server
+// (a few seconds later), so a student can stop and pick it up later, on any device.
 const draftKey = () => `hw-draft:${A.id}:${user?.email}`;
-function saveDraft() { try { localStorage.setItem(draftKey(), JSON.stringify(answers)); } catch {} }
-function loadDraft() { try { return JSON.parse(localStorage.getItem(draftKey()) || "null"); } catch { return null; } }
+function saveDraft() {
+  try { localStorage.setItem(draftKey(), JSON.stringify({ t: Date.now(), answers })); } catch {}
+  updateProgress();
+  clearTimeout(cloud.timer);
+  cloud.timer = setTimeout(saveProgress, 2500);
+}
+// Returns { t, answers } or null. Drafts saved before progress-saving existed were the bare answers.
+function loadDraft() {
+  try {
+    const d = JSON.parse(localStorage.getItem(draftKey()) || "null");
+    if (!d) return null;
+    return d.answers && typeof d.t === "number" ? d : { t: 0, answers: d };
+  } catch { return null; }
+}
 function clearDraft() { try { localStorage.removeItem(draftKey()); } catch {} }
+
+async function saveProgress() {
+  clearTimeout(cloud.timer);
+  if (!user || !A) return;
+  if (cloud.busy) { cloud.again = true; return; }
+  cloud.busy = true;
+  try {
+    await setDoc(doc(db, SUBMISSIONS, submissionId(A.id, user.email)), {
+      assignmentId: A.id,
+      email: user.email.toLowerCase(),
+      name: user.displayName || user.email,
+      uid: user.uid,
+      draft: JSON.parse(JSON.stringify(answers)),   // drops anything the database can't store
+      draftAt: serverTimestamp(),
+      draftDone: doneCount(),
+    }, { merge: true });
+    cloud.state = "saved";
+  } catch (e) {
+    console.error(e);
+    cloud.state = "local";   // still safe in this browser
+  }
+  cloud.busy = false;
+  updateProgress();
+  if (cloud.again) { cloud.again = false; saveProgress(); }
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden && cloud.timer) saveProgress(); });
 
 // ---------- auth ----------
 onAuthStateChanged(auth, async (u) => {
@@ -39,14 +80,24 @@ onAuthStateChanged(auth, async (u) => {
     if (!isTeacher) return renderMessage("This assignment isn't open yet. Check with your teacher.");
   }
   document.title = A.title;
+  let saved = null;
   try {
     const snap = await getDoc(doc(db, SUBMISSIONS, submissionId(A.id, u.email)));
-    existing = snap.exists() ? snap.data() : null;
+    saved = snap.exists() ? snap.data() : null;
   } catch (e) {
     console.error(e);
-    existing = null;
   }
-  answers = existing?.answers ? structuredClone(existing.answers) : (loadDraft() || {});
+  existing = saved?.submittedAt ? saved : null;
+  // Start from whichever copy of the work is newest: this browser's, the server's, or what was handed in.
+  const ms = (t) => (t?.toMillis ? t.toMillis() : 0);
+  const local = loadDraft();
+  const picks = [
+    local && { t: local.t, answers: local.answers },
+    saved?.draft && { t: ms(saved.draftAt), answers: saved.draft },
+    existing?.answers && { t: ms(existing.submittedAt), answers: existing.answers },
+  ].filter(Boolean).sort((a, b) => b.t - a.t);
+  answers = picks.length ? structuredClone(picks[0].answers) : {};
+  if (saved?.draft) cloud.state = "saved";
   render();
 });
 
@@ -90,7 +141,7 @@ function render() {
   const voiceSection = A.voice ? `<section class="card" id="voice">${voiceHtml(letter("voice"))}</section>` : "";
   const partsHtml = A.parts.map((part, pi) => `
     <section class="card">
-      <h2>Part ${letter(pi)}: ${esc(bareTitle(part.title))}</h2>
+      <h2>Part ${letter(pi)}: ${esc(bareTitle(part.title))} <span class="partdone" data-part="${pi}"></span></h2>
       ${part.questions.map((q) => {
         if (q.type === "dialogue") {
           return `<div class="dialogue">${q.lines.map(([who, line]) => `<p><b>${esc(who)}:</b> ${esc(line)}</p>`).join("")}</div>`;
@@ -110,6 +161,7 @@ function render() {
     </header>
     ${A.status !== "published" ? `<div class="notice warn">Preview. Students can't see this until you publish it.</div>` : ""}
     ${existing ? submittedBanner() : ""}
+    <div class="progress" id="progress"></div>
     <section class="card">
       ${A.intro ? String(A.intro).split(/\n\s*\n/).filter((t) => t.trim()).map((t, i) => `<p${i ? "" : ' style="margin-top:0"'}>${heb(t.trim()).replace(/\n/g, "<br>")}</p>`).join("") : ""}
       ${A.english?.some(Boolean) ? `<div class="row" style="justify-content:flex-end;margin-bottom:6px"><button class="btn ghost tiny" id="toggleEn">${showEnglish ? "Hide English" : "Show English"}</button></div>` : ""}
@@ -135,6 +187,37 @@ function render() {
   wireQuestions();
   if (A.voice) wireVoice();
   app.querySelector("#submit").onclick = submit;
+  updateProgress();
+}
+
+// ---------- progress ----------
+function isDone(q) {
+  const a = answers[q.id];
+  if (q.type === "cases" || q.type === "chat") return !!a?.done;
+  if (q.type === "order") return Array.isArray(a) && q.answer.every((_, i) => a[i]);
+  return a !== undefined && a !== null && String(a).trim() !== "";
+}
+const realQuestions = (part) => part.questions.filter((q) => q.id);
+function doneCount() { return A.parts.reduce((t, p) => t + realQuestions(p).filter(isDone).length, 0); }
+
+// The bar under the title, and the check mark next to each finished part.
+function updateProgress() {
+  const box = app.querySelector("#progress");
+  if (!box || !A) return;
+  const total = A.parts.reduce((t, p) => t + realQuestions(p).length, 0);
+  if (!total) { box.innerHTML = ""; return; }
+  const done = doneCount();
+  const note = cloud.state === "saved" ? "Your work is saved. You can stop and come back later."
+    : cloud.state === "local" ? "Saved on this device. Use this same device to finish."
+    : "Your work saves by itself. You can stop and come back later.";
+  box.innerHTML = `
+    <div class="bar"><i style="width:${Math.round((done / total) * 100)}%"></i></div>
+    <div class="small"><b>${done} of ${total} done.</b> <span class="muted">${note}</span></div>`;
+  A.parts.forEach((p, pi) => {
+    const el = app.querySelector(`.partdone[data-part="${pi}"]`);
+    const qs = realQuestions(p);
+    if (el) el.textContent = qs.length && qs.every(isDone) ? "✓ done" : "";
+  });
 }
 
 function submittedBanner() {
@@ -461,11 +544,7 @@ function missingQuestions() {
   for (const part of A.parts) for (const q of part.questions) {
     if (!q.id) continue;
     n++;
-    const a = answers[q.id];
-    const done = q.type === "cases" || q.type === "chat" ? !!a?.done
-      : q.type === "order" ? Array.isArray(a) && q.answer.every((_, i) => a[i])
-      : a !== undefined && a !== null && String(a).trim() !== "";
-    if (!done) missing.push(n);
+    if (!isDone(q)) missing.push(n);
   }
   return missing;
 }
@@ -489,6 +568,7 @@ async function submit() {
   }
 
   btn.disabled = true;
+  clearTimeout(cloud.timer); cloud.timer = null;
   const id = submissionId(A.id, user.email);
   const docRef = doc(db, SUBMISSIONS, id);
   const base = {
@@ -496,8 +576,9 @@ async function submit() {
     email: user.email.toLowerCase(),
     name: user.displayName || user.email,
     uid: user.uid,
-    answers,
+    answers: JSON.parse(JSON.stringify(answers)),
     submittedAt: serverTimestamp(),
+    draft: null, draftAt: null, draftDone: null,   // handed in: nothing in progress any more
   };
 
   try {

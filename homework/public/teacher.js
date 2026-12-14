@@ -20,6 +20,7 @@ let classes = [];          // [{ code, name, students: [emails] }]
 let classFilter = "all";
 let withTranscripts = false;
 let subs = [];
+let inProgress = [];       // students who started and saved, but haven't handed it in
 
 onAuthStateChanged(auth, async (u) => {
   user = u;
@@ -163,7 +164,9 @@ async function load() {
   wireTabs();
   try {
     const snap = await getDocs(query(collection(db, SUBMISSIONS), where("assignmentId", "==", A.id)));
-    subs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const all = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    subs = all.filter((s) => s.submittedAt);
+    inProgress = all.filter((s) => !s.submittedAt && s.draft);
   } catch (e) {
     console.error(e);
     app.innerHTML = `<div class="notice bad">Couldn't load submissions: ${esc(e.message)}</div>`;
@@ -194,11 +197,22 @@ function render() {
     missingHtml = `
       <div class="card">
         <h2>Not submitted yet (${missing.length})</h2>
-        ${missing.length ? `<p class="small" style="margin:0">${missing.map((e) => esc(nameFor(c, e))).join(" · ")}</p>` : `<p class="muted small" style="margin:0">Everyone in this class has submitted.</p>`}
+        ${missing.length ? `<p class="small" style="margin:0">${missing.map((e) => esc(nameFor(c, e)) + (inProgress.some((s) => s.email === e) ? " (started)" : "")).join(" · ")}</p>` : `<p class="muted small" style="margin:0">Everyone in this class has submitted.</p>`}
       </div>`;
   }
 
   const studentLink = `${location.origin}/?a=${encodeURIComponent(A.id)}`;
+
+  const cFilter = classFilter === "all" ? null : classes.find((x) => x.code === classFilter);
+  const working = (cFilter ? inProgress.filter((s) => cFilter.students.includes(s.email)) : inProgress)
+    .slice().sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  const qTotal = questionCount(A);
+  const fmtWhen = (t) => (t?.toDate ? t.toDate().toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "");
+  const workingHtml = working.length ? `
+      <div class="card">
+        <h2>Started, not handed in (${working.length})</h2>
+        <p class="small" style="margin:0">${working.map((s) => `${esc(s.name || s.email)} <span class="muted">(${s.draftDone ?? 0} of ${qTotal} done, last worked ${esc(fmtWhen(s.draftAt))})</span>`).join("<br>")}</p>
+      </div>` : "";
 
   app.innerHTML = `
     ${tabsHtml()}
@@ -223,6 +237,7 @@ function render() {
     </div>
 
     ${missingHtml}
+    ${workingHtml}
 
     <div id="list">
       ${list.length ? list.map((s) => subHtml(s)).join("") : `<div class="card muted">No submissions yet.</div>`}
