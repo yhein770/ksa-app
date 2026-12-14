@@ -54,6 +54,13 @@ Or use **Write my own prompt** at the top of the New assignment page: type what 
 
 Besides the checked question types (word bank, put in order, multiple choice), a part can hold a **Reading** (text students read at that spot, such as background you want explained before the questions) and a **Typed answer** (students type a sentence or two; it isn't checked automatically, and your answer key shows next to each student's answer on the Submissions tab). A word bank can be just YES and NO. The Gemara text is optional, for assignments that explain everything themselves.
 
+There are also two interactive items, added from the same **Add:** row:
+
+- **Step by step.** Students see one short case at a time and tap an answer. A wrong tap shows your hint and lets them try again. The right tap shows your explanation, then **Next**. Each step counts as one question and is marked right only if the first tap was right. A step can also be a "what do you think?" step with no right answer.
+- **Classmate chat.** A classmate played by Claude says something wrong, and the student types a sentence or two to set him straight. Claude gives hints, uses only the facts you write in the editor, and after the last message says the right answer plainly. It isn't graded automatically. You read the whole chat on the Submissions tab, with a tag for whether the student explained it or needed the answer. Each student message is one small call to your Claude account.
+
+To have Claude draft them, ask for them in **Write my own prompt** ("make it step by step", "add a classmate chat"), or tick them in the form.
+
 Every assignment, including the built-in Kiddushin one, has an **Edit** button. In the editor, the voice memo section has a checkbox for whether students do it first (read and explain the Gemara, then the questions) or last.
 
 Assignments live in the database, so you never touch code to add one. Multiple-choice answers are shuffled automatically so the correct letter is random. You can edit a published assignment any time. **Unpublish** hides it again.

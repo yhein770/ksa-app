@@ -99,15 +99,41 @@ export function getAssignment(id) {
   return ASSIGNMENTS.find((a) => a.id === id) || ASSIGNMENTS[0];
 }
 
-// Returns { correct, total, perQuestion: { id: true/false } } for the auto-checked questions.
+// Steps of a "cases" item that have a right answer ("what do you think?" steps have none).
+export const hasAnswer = (step) => Number.isInteger(step?.answer) && step.answer >= 0;
+// Typed answers and classmate chats are read by the teacher, not auto-checked.
+export const isManual = (q) => q.type === "written" || q.type === "chat";
+
+// How a student did on one step-by-step item: right on the first tap counts as correct.
+export function casesResult(q, a) {
+  let got = 0, n = 0;
+  const steps = (q.steps || []).map((st, i) => {
+    const first = a?.first?.[i];
+    const scored = hasAnswer(st);
+    const ok = scored && first === st.answer;
+    if (scored) { n++; if (ok) got++; }
+    return { scored, ok, first: first ?? null, wrong: a?.wrong?.[i] || 0 };
+  });
+  return { got, n, steps, done: !!a?.done };
+}
+
+// Returns { correct, total, perQuestion: { id: true/false }, cases: { id: { got, n } } }
+// for the auto-checked questions. Each step of a step-by-step item counts as one question.
 export function scoreAnswers(assignment, answers) {
   let correct = 0, total = 0;
-  const perQuestion = {};
+  const perQuestion = {}, cases = {};
   for (const part of assignment.parts) {
     for (const q of part.questions) {
-      if (!q.id || q.type === "written") continue; // typed answers are read by the teacher, not auto-checked
-      total++;
+      if (!q.id || isManual(q)) continue;
       const a = answers?.[q.id];
+      if (q.type === "cases") {
+        const r = casesResult(q, a);
+        cases[q.id] = { got: r.got, n: r.n };
+        total += r.n; correct += r.got;
+        perQuestion[q.id] = r.n > 0 && r.got === r.n;
+        continue;
+      }
+      total++;
       let ok = false;
       if (q.type === "order") ok = Array.isArray(a) && q.answer.every((v, i) => a[i] === v);
       else ok = a === q.answer;
@@ -115,7 +141,7 @@ export function scoreAnswers(assignment, answers) {
       if (ok) correct++;
     }
   }
-  return { correct, total, perQuestion };
+  return { correct, total, perQuestion, cases };
 }
 
 // ---------- shared helpers for assignments made in the builder ----------
@@ -124,9 +150,12 @@ export function questionCount(a) {
   return (a.parts || []).reduce((t, p) => t + (p.questions || []).filter((q) => q.id).length, 0);
 }
 
-// Questions that are checked automatically (everything except typed answers).
+// How many auto-checked points an assignment has (each step of a step-by-step item is one).
 export function scoredCount(a) {
-  return (a.parts || []).reduce((t, p) => t + (p.questions || []).filter((q) => q.id && q.type !== "written").length, 0);
+  return (a.parts || []).reduce((t, p) => t + (p.questions || []).reduce((n, q) => {
+    if (!q.id || isManual(q)) return n;
+    return n + (q.type === "cases" ? (q.steps || []).filter(hasAnswer).length : 1);
+  }, 0), 0);
 }
 
 // Items that are shown to the student but aren't questions.
@@ -155,6 +184,27 @@ export function normalizeDraft(raw) {
       }
       if (q.type === "reading") return { type: "reading", text: noDash(q.text) };
       if (q.type === "written") return { type: "written", prompt: noDash(q.prompt), sample: noDash(q.sample) };
+      if (q.type === "cases") {
+        return {
+          type: "cases", prompt: noDash(q.prompt),
+          steps: (q.steps || []).map((st) => {
+            const options = (st.options || []).map(noDash).filter(Boolean);
+            const idx = st.answerIndex ?? st.answer;
+            return {
+              text: noDash(st.text), options,
+              answer: Number.isInteger(idx) && idx >= 0 && idx < options.length ? idx : -1,
+              hint: noDash(st.hint), why: noDash(st.why),
+            };
+          }),
+        };
+      }
+      if (q.type === "chat") {
+        return {
+          type: "chat", prompt: noDash(q.prompt), name: noDash(q.name) || "Dovi",
+          opener: noDash(q.opener), goal: noDash(q.goal), facts: noDash(q.facts),
+          maxTurns: Math.min(5, Math.max(1, Math.round(q.maxTurns || 3))),
+        };
+      }
       if (q.type === "mcq") {
         const opts = (q.options || []).map(noDash);
         const right = opts[q.answerIndex ?? q.answer ?? 0];
@@ -208,7 +258,8 @@ export function checkAssignment(a) {
     if (isInfo(q)) continue;
     n++;
     const label = `Question ${n}`;
-    if (!q.prompt?.trim()) errors.push(`${label} has no question text.`);
+    // The two interactive items have a built-in instruction, so theirs is optional.
+    if (!q.prompt?.trim() && q.type !== "cases" && q.type !== "chat") errors.push(`${label} has no question text.`);
     if (q.type === "select") {
       if (!q.options?.includes(q.answer)) errors.push(`${label}: the correct answer isn't one of the choices.`);
       if ((q.options || []).length < 2) errors.push(`${label} needs at least two choices.`);
@@ -224,6 +275,22 @@ export function checkAssignment(a) {
           warnings.push(`${label}: the correct choice is the longest one. Shorten it or lengthen another.`);
         }
       }
+    }
+    if (q.type === "cases") {
+      if (!(q.steps || []).length) errors.push(`${label} (step by step) has no steps.`);
+      (q.steps || []).forEach((st, i) => {
+        const at = `${label}, step ${i + 1}`;
+        if (!st.text?.trim()) errors.push(`${at} has no text.`);
+        if ((st.options || []).filter((o) => o.trim()).length < 2) errors.push(`${at} needs at least two choices.`);
+        if (hasAnswer(st) && st.answer >= (st.options || []).length) errors.push(`${at}: the correct choice is missing.`);
+        if (hasAnswer(st) && !st.hint?.trim()) warnings.push(`${at} has no hint for a wrong answer.`);
+        if (!st.why?.trim()) warnings.push(`${at} has no explanation shown after the answer.`);
+      });
+    }
+    if (q.type === "chat") {
+      if (!q.opener?.trim()) errors.push(`${label} (classmate chat): write what the classmate says first.`);
+      if (!q.goal?.trim()) errors.push(`${label} (classmate chat): write what the student needs to say.`);
+      if (!q.facts?.trim()) warnings.push(`${label} (classmate chat) has no facts for the classmate to stick to. Add them so it can't make things up.`);
     }
     if (q.type === "order") {
       if ((q.answer || []).length < 2) errors.push(`${label} needs at least two steps.`);

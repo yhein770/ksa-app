@@ -1,6 +1,6 @@
 // Builds a class report and downloads it as a PDF, made right in the browser.
 import { esc, heb } from "./firebase.js";
-import { scoreAnswers, scoredCount } from "./assignments.js";
+import { scoreAnswers, scoredCount, isManual } from "./assignments.js";
 
 const fmtDate = (t) =>
   t?.toDate ? t.toDate().toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
@@ -21,7 +21,7 @@ function buildReport({ assignment: A, className, roster, subs, includeTranscript
   for (const p of A.parts || []) for (const q of p.questions || []) {
     if (!q.id) continue;
     qNum[q.id] = ++qn;
-    if (q.type === "written") typed.push(q); else qs.push(q.id);
+    if (isManual(q)) typed.push(q); else qs.push(q.id);
   }
   const total = scoredCount(A);
   const showQs = qs.length > 0 && qs.length <= 12;
@@ -39,16 +39,25 @@ function buildReport({ assignment: A, className, roster, subs, includeTranscript
     return `<tr><td>${i + 1}</td><td><b>${esc(r.name)}</b><div class="em">${esc(r.email)}</div></td>
       <td>${esc(fmtDate(r.sub.submittedAt))}</td>
       <td class="c"><b>${sc.correct}/${sc.total}</b></td>
-      ${showQs ? qs.map((id) => `<td class="c ${sc.perQuestion[id] ? "ok" : "x"}">${sc.perQuestion[id] ? "✓" : "✗"}</td>`).join("") : ""}
+      ${showQs ? qs.map((id) => `<td class="c ${sc.perQuestion[id] ? "ok" : "x"}">${sc.cases[id] ? `${sc.cases[id].got}/${sc.cases[id].n}` : sc.perQuestion[id] ? "✓" : "✗"}</td>`).join("") : ""}
       <td class="c">${esc(memo)}</td>
       <td class="c"><b>${esc(r.sub.teacherGrade || "")}</b></td>
       <td>${esc(r.sub.teacherNote || "")}</td></tr>`;
   }).join("");
 
-  const typedHtml = (r) => typed.map((q) => `<p><b>Q${qNum[q.id]} (typed):</b> ${r.sub.answers?.[q.id] ? heb(String(r.sub.answers[q.id])) : "<i>No answer.</i>"}</p>`).join("");
+  const typedHtml = (r) => typed.map((q) => {
+    const a = r.sub.answers?.[q.id];
+    if (q.type === "chat") {
+      const name = q.name || "Dovi";
+      const turns = a?.turns || [];
+      const how = !a?.done ? "didn't finish" : a.gotIt ? "explained it" : "needed the answer";
+      return `<p><b>Q${qNum[q.id]} (chat with ${esc(name)}, ${how}):</b> ${esc(name)}: ${heb(q.opener)}${turns.map((t) => `\n${t.who === "me" ? "Student" : esc(name)}: ${heb(t.text)}`).join("")}</p>`;
+    }
+    return `<p><b>Q${qNum[q.id]} (typed):</b> ${a ? heb(String(a)) : "<i>No answer.</i>"}</p>`;
+  }).join("");
   const memoHtml = (r) => (A.voice ? `<p>${r.sub.transcriptStatus === "done" ? heb(r.sub.transcript) : "<i>No transcript.</i>"}</p>` : "");
   const transcripts = includeTranscripts
-    ? `<h2 class="pb">${typed.length ? "Typed answers and voice memo transcripts" : "Voice memo transcripts"}</h2>${done.map((r) => `
+    ? `<h2 class="pb">${typed.length ? (A.voice ? "Typed answers, chats and voice memo transcripts" : "Typed answers and chats") : "Voice memo transcripts"}</h2>${done.map((r) => `
         <div class="tr"><h3>${esc(r.name)} <span class="em">${esc(fmtLen(r.sub.audioSeconds))}</span></h3>
         ${typedHtml(r)}${memoHtml(r)}</div>`).join("") || "<p>No submissions.</p>"}`
     : "";

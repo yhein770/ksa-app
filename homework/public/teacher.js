@@ -3,7 +3,7 @@ import {
   doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, getDocs, serverTimestamp, ref, getDownloadURL,
   SUBMISSIONS, transcribeFromUrl, esc, heb,
 } from "./firebase.js";
-import { scoreAnswers, questionCount, scoredCount } from "./assignments.js";
+import { scoreAnswers, questionCount, scoredCount, casesResult } from "./assignments.js";
 import { listAssignments } from "./store.js";
 import { openBuilder } from "./builder.js";
 import { downloadReport } from "./report.js";
@@ -218,7 +218,7 @@ function render() {
 
     <div class="stats">
       <div class="stat"><b>${list.length}</b><span class="muted small">submitted</span></div>
-      <div class="stat"><b>${avg}${scores.length ? ` / ${total}` : ""}</b><span class="muted small">average on Parts A and B</span></div>
+      <div class="stat"><b>${avg}${scores.length ? ` / ${total}` : ""}</b><span class="muted small">average on the checked questions</span></div>
       <div class="stat"><b>${failed}</b><span class="muted small">transcripts missing</span></div>
     </div>
 
@@ -319,6 +319,36 @@ function answersHtml(s, sc) {
       <div>${a && String(a).trim() ? heb(String(a)).replace(/\n/g, "<br>") : "–"}${q.sample ? `<div class="correct">Your answer key: ${heb(q.sample)}</div>` : ""}</div>`;
       continue;
     }
+    if (q.type === "cases") {
+      // Step by step: one line per step, marked by whether the first tap was right.
+      const r = casesResult(q, a);
+      out += `
+      <span class="mark ${r.got === r.n ? "good" : "bad"}">${n}</span>
+      <div><b>Step by step: ${r.got} / ${r.n} on the first try</b>${r.done ? "" : ` <span class="correct">(didn't finish)</span>`}
+        <ul class="steps">${q.steps.map((st, i) => {
+          const x = r.steps[i];
+          const picked = x.first === null ? "not reached" : st.options[x.first] ?? "?";
+          if (!x.scored) return `<li><span class="muted">–</span> ${heb(st.text)} <span class="correct">Picked: ${heb(picked)}</span></li>`;
+          return `<li><span class="mark ${x.ok ? "good" : "bad"}">${x.ok ? "✓" : "✗"}</span> ${heb(st.text)}
+            ${x.ok ? "" : `<span class="correct">First tap: ${heb(picked)}${x.wrong > 1 ? ` (${x.wrong} wrong taps)` : ""}. Answer: ${heb(st.options[st.answer] ?? "")}</span>`}</li>`;
+        }).join("")}</ul></div>`;
+      continue;
+    }
+    if (q.type === "chat") {
+      // Classmate chat: the whole exchange, for the teacher to read. Not auto-checked.
+      const turns = a?.turns || [];
+      const name = q.name || "Dovi";
+      const verdict = !a?.done ? `<span class="pill plain">Didn't finish</span>`
+        : a.noReply ? `<span class="pill warn">Server didn't answer</span>`
+        : a.gotIt ? `<span class="pill good">Explained it</span>` : `<span class="pill warn">Needed the answer</span>`;
+      out += `
+      <span class="mark">${n}</span>
+      <div><b>Chat with ${esc(name)}</b> ${verdict}
+        <div class="chatlog"><p><b>${esc(name)}:</b> ${heb(q.opener)}</p>
+          ${turns.map((t) => `<p><b>${t.who === "me" ? "Student" : esc(name)}:</b> ${heb(t.text)}</p>`).join("") || `<p class="muted">The student didn't write anything.</p>`}</div>
+        <div class="correct">Needed to say: ${heb(q.goal)}</div></div>`;
+      continue;
+    }
     if (q.type === "mcq") {
       given = a === undefined ? "–" : `${"abcd"[a]}. ${q.options[a]}`;
       right = `${"abcd"[q.answer]}. ${q.options[q.answer]}`;
@@ -372,18 +402,29 @@ async function retry(id, btn) {
   }
 }
 
+function csvCell(q, s, sc) {
+  const a = s.answers?.[q.id];
+  if (q.type === "written") return a || "";
+  if (q.type === "cases") return `${sc.cases[q.id]?.got ?? 0} of ${sc.cases[q.id]?.n ?? 0}`;
+  if (q.type === "chat") {
+    const name = q.name || "Dovi";
+    return [`${name}: ${q.opener}`, ...(a?.turns || []).map((t) => `${t.who === "me" ? "Student" : name}: ${t.text}`)].join(" | ");
+  }
+  return sc.perQuestion[q.id] ? "yes" : "no";
+}
+
 function downloadCsv() {
   const list = visibleSubs();
   let qNums = [], n = 0;
   for (const part of A.parts) for (const q of part.questions) if (q.id) qNums.push([q, ++n]);
-  const header = ["Name", "Email", "Submitted", "Score", "Out of", ...qNums.map(([q, n]) => (q.type === "written" ? `Q${n} typed answer` : `Q${n} correct`)), "Recording seconds", "Transcript"];
+  const header = ["Name", "Email", "Submitted", "Score", "Out of", ...qNums.map(([q, n]) => (q.type === "written" ? `Q${n} typed answer` : q.type === "chat" ? `Q${n} chat` : q.type === "cases" ? `Q${n} steps right first try` : `Q${n} correct`)), "Recording seconds", "Transcript"];
   const rows = list.map((s) => {
     const sc = scoreAnswers(A, s.answers);
     return [
       s.name, s.email,
       s.submittedAt?.toDate ? s.submittedAt.toDate().toISOString() : "",
       sc.correct, sc.total,
-      ...qNums.map(([q]) => (q.type === "written" ? (s.answers?.[q.id] || "") : (sc.perQuestion[q.id] ? "yes" : "no"))),
+      ...qNums.map(([q]) => csvCell(q, s, sc)),
       s.audioSeconds || "", s.transcript || "",
     ];
   });
