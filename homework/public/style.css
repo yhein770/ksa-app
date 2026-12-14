@@ -210,3 +210,10 @@ textarea.written { width: 100%; box-sizing: border-box; font: inherit; padding: 
 .ans .steps li { margin: 3px 0; }
 .ans .chatlog { background: var(--bg); border-radius: 10px; padding: 8px 12px; margin-top: 4px; }
 .ans .chatlog p { margin: 4px 0; }
+
+/* ---------- saved progress ---------- */
+.progress { position: sticky; top: 0; z-index: 4; background: var(--bg); padding: 8px 0 10px; margin-bottom: 6px; }
+.progress:empty { display: none; }
+.progress .bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin-bottom: 6px; }
+.progress .bar i { display: block; height: 100%; background: var(--good); transition: width .3s; }
+.partdone { color: var(--good); font-size: 14px; font-weight: 600; margin-left: 6px; }
